@@ -1,0 +1,2 @@
+﻿time,node_id,tilt_x_deg,tilt_y_deg,tilt_rate_deg_h,vwc_030,vwc_060,vwc_100,vib_rms_g,vib_event,rain_mm_h,battery_v,rssi_dbm,quality,ai_state,fs
+2027-06-01T00:00:00+09:00,S01,0.012,-0.004,0.0,0.21,0.24,0.27,0.002,0,0.0,3.9,-92,A,정상,1.45
