@@ -15,13 +15,17 @@ select{background:#222;color:#eee;border:1px solid #555;max-width:250px}
 .lg{display:flex;align-items:center;margin:1px 0 1px 18px}.lg span{display:inline-block;width:14px;height:10px;margin-right:5px;border:1px solid #777;flex:none}
 summary{cursor:pointer}#r_out{margin-top:3px;color:#ddd}
 #ov{position:fixed;right:10px;top:10px;pointer-events:none;background:rgba(20,24,28,.75);border-radius:6px}
-</style></head><body><canvas id="c"></canvas><canvas id="ov" width="280" height="120"></canvas><canvas id="mk" style="position:fixed;left:0;top:0;pointer-events:none"></canvas><div id="tip" class="pn" style="display:none;pointer-events:none;font-size:12px"></div>
+</style></head><body><canvas id="c"></canvas><canvas id="ov" width="280" height="120"></canvas><canvas id="msc" style="position:fixed;left:0;top:0;pointer-events:none"></canvas><canvas id="mk" style="position:fixed;left:0;top:0;pointer-events:none"></canvas><div id="tip" class="pn" style="display:none;pointer-events:none;font-size:12px"></div>
 <div id="ui" class="pn"><b>영양군 석보면 포산리 실증지 3D 디지털 트윈</b><div class="k">기본 지형 5 m DEM · EPSG:32652 · 브이월드 항공영상 · Sentinel-1 InSAR(2025.4~2026.11) · 실증 구획: 토사(주황)·암반(하늘)</div>
 <div>표면: <span id="btns"></span></div>
 <div id="vw">보기: <button id="v0" class="on">지형</button><button id="v1">점군</button><button id="v2">둘 다</button></div>
 <div>수직 과장 <input id="ex" type="range" min="1" max="3" step="0.1" value="1"> <span id="exv">1.0</span>×</div>
 <hr style="border-color:#444"><b>주제도 층(체크하면 표시)</b> <span class="k">층 투명도</span> <input id="lop" type="range" min="0.1" max="1" step="0.05" value="0.6" style="width:80px"> <span id="lopv">0.60</span>
 <div id="lyr"></div>
+<hr style="border-color:#444"><details id="ms" open><summary><b>사면 계측(높이·경사·면적)</b></summary>
+<button id="ms-line" class="draw">두 점 계측: 끔</button><button id="ms-poly" class="draw">영역 계측: 끔</button><button id="ms-done">영역 계산</button><button id="ms-clr">지우기</button>
+<div id="ms-out" style="margin-top:3px"></div><canvas id="ms-prof" width="760" height="340" style="display:none;background:#fff;border-radius:4px;width:380px;height:170px;margin-top:4px"></canvas>
+<div class="k">두 점 계측: 사면 하단(말단)과 상단(정부)을 차례로 누르면 사면 높이·수평거리·경사거리·평균 경사·최대 경사·경사 방향과 종단면을 산정함. 영역 계측: 대상 사면 둘레를 차례로 누른 뒤 '영역 계산'을 누르면 평면·경사면 면적, 고저차, 경사 분포, 주 경사 방향을 산정함. 표고·경사는 5 m DEM(수치표고모델) 기준이며 수직 과장과 무관함.</div></details>
 <hr style="border-color:#444"><details id="vs" open><summary><b>구간별 붕괴 체적(크라운 = 붕괴부)</b></summary>
 <button id="v_draw" class="draw">경계 그리기: 끔</button><button id="v_undo">되돌리기</button><button id="v_clr">지우기</button><button id="v_calc">체적 계산</button>
 <div id="v_out" style="margin-top:3px"></div><div class="k">5 m 격자는 25 ㎡ 칸 단위로 체적을 세므로 작은 붕괴부는 오차가 큽니다. 드론 DSM은 수목 높이를 포함하므로 가능하면 지면(DTM) 자료를 넣으세요.</div></details>
@@ -448,4 +452,76 @@ document.getElementById('sp-ts').oninput=draw;
 document.getElementById('sp-x').onclick=()=>{const b=document.getElementById('sp-b');const o=b.style.display!=='none';b.style.display=o?'none':'';document.getElementById('sp-x').textContent=o?'펼치기':'접기';};
 window.SENSOR={load:(rows)=>{DATA={};rows.forEach(r=>(DATA[r.node_id]=DATA[r.node_id]||[]).push(r));draw();},nodes:N};draw();})();
 </script>
-</body></html>
+<script>
+/* 사면 계측 도구(2026-11-14): 두 점(하단→상단) 단면 계측, 다각형 영역 계측, 급경사지 기준 대비 */
+(function(){
+const $m=id=>document.getElementById(id),msc=$m('msc'),mc=msc.getContext('2d');
+let mode=0,LP=[],LH=null,PP=[],polyDone=false;
+const DIRS=['북','북동','동','남동','남','남서','서','북서'],dname=a=>DIRS[Math.round(a/45)%8];
+const f1=v=>v.toFixed(1),f0=v=>Math.round(v).toLocaleString();
+// 급경사지 기준: 「급경사지 재해예방에 관한 법률 시행령」 제2조(자연비탈면 높이 50 m 이상·경사도 34° 이상, 인공비탈면 높이 5 m 이상·경사도 34° 이상)
+const CRIT=(Hh,S,lab)=>`<tr><td colspan=2 class="k">급경사지 기준 대비(「급경사지 재해예방에 관한 법률 시행령」 제2조): 높이 ${f1(Hh)} m·${lab} ${f1(S)}° 적용</td></tr>
+<tr><td>자연비탈면(높이 50 m·경사 34° 이상)</td><td>${Hh>=50&&S>=34?'<b style="color:#ff8a80">기준 이상</b>':'기준 미만'}</td></tr>
+<tr><td>인공비탈면(높이 5 m·경사 34° 이상)</td><td>${Hh>=5&&S>=34?'<b style="color:#ff8a80">기준 이상</b>':'기준 미만'}</td></tr>`;
+function setMode(m){mode=m;const a=$m('ms-line'),b=$m('ms-poly');a.classList.toggle('on',m===1);b.classList.toggle('on',m===2);
+a.textContent='두 점 계측: '+(m===1?'켬(하단→상단 순서로 누르세요)':'끔');b.textContent='영역 계측: '+(m===2?'켬(둘레를 누르세요)':'끔');}
+function grad(X,Y){const d=res,zx=(zAt(X+d,Y)-zAt(X-d,Y))/(2*d),zy=(zAt(X,Y+d)-zAt(X,Y-d))/(2*d);return [zx,zy];}
+function lineCalc(){const [a,b]=LP;let lo=a,hi=b;if(zAt(a[0],a[1])>zAt(b[0],b[1])){lo=b;hi=a;}LH={lo,hi};
+const zl=zAt(lo[0],lo[1]),zh=zAt(hi[0],hi[1]),Lh=Math.hypot(hi[0]-lo[0],hi[1]-lo[1]),dH=zh-zl;if(Lh<1){$m('ms-out').textContent='두 점 사이 거리가 너무 짧음';return;}
+const Ls=Math.hypot(Lh,dH),ang=Math.atan2(dH,Lh)*180/Math.PI;let az=Math.atan2(lo[0]-hi[0],lo[1]-hi[1])*180/Math.PI;if(az<0)az+=360;
+const n=Math.max(2,Math.ceil(Lh/0.5)),s=[],z=[];for(let i=0;i<=n;i++){const t=i/n;s.push(Lh*t);z.push(zAt(lo[0]+(hi[0]-lo[0])*t,lo[1]+(hi[1]-lo[1])*t));}
+const w=Math.max(1,Math.round(2.5/(Lh/n))),loc=[];let mx=-1,mi=0;for(let i=0;i<=n;i++){const p=Math.max(0,i-w),q=Math.min(n,i+w);const g=Math.atan2(Math.abs(z[q]-z[p]),s[q]-s[p])*180/Math.PI;loc.push(g);if(g>mx){mx=g;mi=i;}}
+let L34=0;for(let i=1;i<=n;i++)if(loc[i]>=34)L34+=s[i]-s[i-1];const zmn=Math.min(...z),zmx=Math.max(...z);
+$m('ms-out').innerHTML=`<table class="mt"><tr><td>사면 높이(상단−하단 표고차)</td><td><b>${f1(dH)} m</b></td></tr>
+<tr><td>평균 경사(상단·하단 연결선)</td><td><b>${f1(ang)}°</b> (${f1(Math.tan(ang*Math.PI/180)*100)} %)</td></tr>
+<tr><td>최대 경사(5 m 구간)</td><td>${f1(mx)}° (하단에서 ${f1(s[mi])} m)</td></tr>
+<tr><td>수평거리 / 경사거리</td><td>${f1(Lh)} m / ${f1(Ls)} m</td></tr>
+<tr><td>34° 이상 구간 길이</td><td>${f1(L34)} m (${f0(L34/Lh*100)} %)</td></tr>
+<tr><td>단면 고저차(최고−최저)</td><td>${f1(zmx-zmn)} m</td></tr>
+<tr><td>경사 방향(사면 아래쪽)</td><td>${f0(az)}° (${dname(az)})</td></tr>
+<tr><td>하단 / 상단 표고</td><td>${f1(zl)} m / ${f1(zh)} m</td></tr>${CRIT(dH,ang,"평균 경사")}</table>`;
+drawProf(s,z,loc,mi,ang);}
+function drawProf(s,z,loc,mi,ang){const c=$m('ms-prof'),g=c.getContext('2d');c.style.display='block';const Wc=c.width,Hc=c.height,m={l:78,r:20,t:24,b:58};
+g.clearRect(0,0,Wc,Hc);const L=s[s.length-1],zmn=Math.min(...z),zmx=Math.max(...z),sc=Math.min((Wc-m.l-m.r)/L,(Hc-m.t-m.b)/Math.max(zmx-zmn,1));
+const X=v=>m.l+v*sc,Y=v=>Hc-m.b-(v-zmn)*sc;   // 왼쪽 아래 = 하단(말단), 오른쪽 위 = 상단(정부)
+g.font='20px Malgun Gothic,Arial';g.strokeStyle='#ddd';g.fillStyle='#333';g.lineWidth=1;for(let k=0;k<=4;k++){const v=zmn+(zmx-zmn)*k/4;g.beginPath();g.moveTo(m.l,Y(v));g.lineTo(Wc-m.r,Y(v));g.stroke();g.fillText(v.toFixed(0),6,Y(v)+7);}
+g.beginPath();g.moveTo(X(0),Hc-m.b);for(let i=0;i<s.length;i++)g.lineTo(X(s[i]),Y(z[i]));g.lineTo(X(L),Hc-m.b);g.closePath();g.fillStyle='#e8dcc8';g.fill();
+g.lineWidth=3;for(let i=1;i<s.length;i++){g.strokeStyle=loc[i]>=34?'#c0392b':'#6d4c2f';g.beginPath();g.moveTo(X(s[i-1]),Y(z[i-1]));g.lineTo(X(s[i]),Y(z[i]));g.stroke();}
+g.setLineDash([8,6]);g.strokeStyle='#1f3a5f';g.lineWidth=2;g.beginPath();g.moveTo(X(0),Y(z[0]));g.lineTo(X(L),Y(z[z.length-1]));g.stroke();g.setLineDash([]);
+g.fillStyle='#1f3a5f';g.fillText('평균 경사 '+ang.toFixed(1)+'°',X(L*0.38),Y(z[0]+(z[z.length-1]-z[0])*0.38)-14);
+g.fillStyle='#333';g.fillText('수평거리(m), 왼쪽 = 하단(말단), 오른쪽 = 상단(정부)',m.l,Hc-14);g.fillText('0',X(0)-6,Hc-m.b+24);g.fillText(L.toFixed(0),X(L)-24,Hc-m.b+24);
+g.save();g.translate(22,Hc/2+40);g.rotate(-Math.PI/2);g.fillText('표고(m)',0,0);g.restore();
+g.fillStyle='#c0392b';g.fillText('빨간 선: 경사 34° 이상 구간',Wc-330,m.t);}
+function polyCalc(){if(PP.length<3){$m('ms-out').textContent='영역 계측에는 꼭짓점 3개 이상이 필요함';return;}polyDone=true;setMode(0);
+const xs=PP.map(q=>q[0]),ys=PP.map(q=>q[1]),c0=Math.max(1,Math.floor((Math.min(...xs)-D.x0)/res)),c1=Math.min(nx-2,Math.ceil((Math.max(...xs)-D.x0)/res)),
+r0=Math.max(1,Math.floor((D.y1-Math.max(...ys))/res)),r1=Math.min(ny-2,Math.ceil((D.y1-Math.min(...ys))/res));
+let n=0,As=0,zmn=Infinity,zmx=-Infinity,ex_=0,ny_=0,ss=0;const S=[],cls=[0,0,0,0];
+for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++){const X=D.x0+c*res,Y=D.y1-r*res;if(!inPoly(X,Y,PP))continue;const i=r*nx+c,z=Zi(i);
+const zx=(Zi(i+1)-Zi(i-1))/(2*res),zy=(Zi(i-nx)-Zi(i+nx))/(2*res),sl=Math.atan(Math.hypot(zx,zy));const sd=sl*180/Math.PI;
+n++;As+=res*res/Math.cos(sl);S.push(sd);ss+=sd;zmn=Math.min(zmn,z);zmx=Math.max(zmx,z);const gm=Math.hypot(zx,zy)||1;ex_+=-zx/gm;ny_+=-zy/gm;cls[sd<15?0:sd<25?1:sd<34?2:3]++;}
+if(!n){$m('ms-out').textContent='영역 안에 DEM 격자가 없음';return;}
+const Ap=polyArea(PP),Hh=zmx-zmn,mean=ss/n,p90=pctl(S,0.9),mxs=Math.max(...S);let az=Math.atan2(ex_,ny_)*180/Math.PI;if(az<0)az+=360;const pc=k=>f0(cls[k]/n*100)+' %';
+$m('ms-prof').style.display='none';
+$m('ms-out').innerHTML=`<table class="mt"><tr><td>평면 면적 / 경사면 면적</td><td><b>${f0(Ap)} m²</b> / ${f0(As*Ap/(n*res*res))} m²</td></tr>
+<tr><td>고저차(최고−최저 표고)</td><td><b>${f1(Hh)} m</b> (${f1(zmn)}~${f1(zmx)} m)</td></tr>
+<tr><td>평균 / 90 백분위 / 최대 경사</td><td><b>${f1(mean)}°</b> / ${f1(p90)}° / ${f1(mxs)}°</td></tr>
+<tr><td>경사 분포(15° 미만·15~25°·25~34°·34° 이상)</td><td>${pc(0)}·${pc(1)}·${pc(2)}·<b>${pc(3)}</b></td></tr>
+<tr><td>주 경사 방향(사면 아래쪽)</td><td>${f0(az)}° (${dname(az)})</td></tr>
+<tr><td>계측 격자 수</td><td>${f0(n)}개(${res} m 격자)</td></tr>${CRIT(Hh,mean,"평균 경사")}</table>`;}
+function drawMs(){const dp=window.devicePixelRatio||1;msc.width=innerWidth*dp;msc.height=innerHeight*dp;msc.style.width=innerWidth+'px';msc.style.height=innerHeight+'px';
+mc.setTransform(dp,0,0,dp,0,0);mc.clearRect(0,0,innerWidth,innerHeight);
+const dot=(q,col,lab)=>{const p=project(q[0],q[1]);mc.beginPath();mc.arc(p[0],p[1],6,0,7);mc.fillStyle=col;mc.fill();mc.lineWidth=1.5;mc.strokeStyle='#000';mc.stroke();
+if(lab){mc.font='bold 13px Malgun Gothic,Arial';mc.lineWidth=3;mc.strokeStyle='rgba(0,0,0,.8)';mc.strokeText(lab,p[0]+9,p[1]-8);mc.fillStyle='#fff';mc.fillText(lab,p[0]+9,p[1]-8);}};
+const path_=(pts,col,close)=>{mc.strokeStyle=col;mc.lineWidth=3;mc.beginPath();pts.forEach((q,i)=>{const p=project(q[0],q[1]);i?mc.lineTo(p[0],p[1]):mc.moveTo(p[0],p[1]);});if(close)mc.closePath();mc.stroke();};
+const dense=(a,b)=>{const o=[];for(let k=0;k<=40;k++)o.push([a[0]+(b[0]-a[0])*k/40,a[1]+(b[1]-a[1])*k/40]);return o;};
+if(LP.length===2&&LH){path_(dense(LH.lo,LH.hi),'#ffeb3b');dot(LH.lo,'#ffeb3b','하단(말단)');dot(LH.hi,'#ff9800','상단(정부)');}else if(LP.length===1)dot(LP[0],'#ffeb3b','첫 점');
+if(PP.length){let d=[];for(let i=0;i<PP.length;i++){const j=(i+1)%PP.length;if(j===0&&!polyDone)break;d=d.concat(dense(PP[i],PP[j]));}if(d.length)path_(d,'#00e5ff');PP.forEach(q=>dot(q,'#00e5ff'));}}
+window.addEventListener('mousedown',e=>{if(!mode||e.target!==cv||e.button!==0)return;const p=pick(e.clientX,e.clientY);if(!p)return;e.stopPropagation();e.preventDefault();
+if(mode===1){if(LP.length>=2){LP=[];LH=null;}LP.push(p);if(LP.length===2){lineCalc();setMode(0);}}else{if(polyDone){PP=[];polyDone=false;}PP.push(p);}draw();},true);
+$m('ms-line').onclick=()=>{setMode(mode===1?0:1);if(mode===1){LP=[];LH=null;}draw();};
+$m('ms-poly').onclick=()=>{setMode(mode===2?0:2);if(mode===2&&polyDone){PP=[];polyDone=false;}draw();};
+$m('ms-done').onclick=()=>{polyCalc();draw();};
+$m('ms-clr').onclick=()=>{LP=[];LH=null;PP=[];polyDone=false;setMode(0);$m('ms-out').innerHTML='';$m('ms-prof').style.display='none';draw();};
+const _dms=draw;draw=function(){_dms();drawMs();};
+})();
+</script></body></html>
